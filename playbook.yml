@@ -1,0 +1,343 @@
+---
+- hosts: servers
+  become: yes
+  vars:
+    repo_url: https://github.com/taltongsreng/i4gic2024.git
+    staging_dir: /var/www/html/staging
+    production_dir: /var/www/html/production
+    admin_email: admin@example.com
+
+  tasks:
+    # ======================== ENVIRONMENT CHECK ========================
+    - name: Check if apache2 is installed
+      command: dpkg-query -W apache2 2>/dev/null || echo "NOT_INSTALLED"
+      register: apache2_check
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Check if nginx is installed
+      command: dpkg-query -W nginx 2>/dev/null || echo "NOT_INSTALLED"
+      register: nginx_check
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Display web server status
+      debug:
+        msg:
+          - "Apache2 installed: {{ 'YES' if 'apache2' in apache2_check.stdout else 'NO' }}"
+          - "Nginx installed: {{ 'YES' if 'nginx' in nginx_check.stdout else 'NO' }}"
+
+    - name: Stop and disable apache2 if installed (free port 80 for nginx)
+      service:
+        name: apache2
+        state: stopped
+        enabled: no
+      ignore_errors: yes
+      when: "'apache2' in apache2_check.stdout"
+
+    # ======================== INSTALL PACKAGES ========================
+    - name: Install nginx, php8.3-fpm, and PHP extensions
+      apt:
+        name: "{{ item }}"
+        state: present
+        update_cache: yes
+      loop:
+        - nginx
+        - php8.3-fpm
+        - php-xml
+        - php-mysql
+        - php-mbstring
+        - php-curl
+        - php-zip
+        - php-gd
+        - php-intl
+        - php-bcmath
+        - php-cli
+
+    - name: Install npm, composer, mailutils, mariadb-server
+      apt:
+        name: "{{ item }}"
+        state: present
+      loop:
+        - npm
+        - composer
+        - mailutils
+        - mariadb-server
+
+    - name: Ensure nginx is running and enabled
+      service:
+        name: nginx
+        state: started
+        enabled: yes
+
+    - name: Ensure php8.3-fpm is running and enabled
+      service:
+        name: php8.3-fpm
+        state: started
+        enabled: yes
+
+    # ======================== CHECK NGINX CONFIG ========================
+    - name: Read current nginx default site config
+      slurp:
+        src: /etc/nginx/sites-available/default
+      register: nginx_default_config
+      ignore_errors: yes
+
+    - name: Check if staging site root is configured in nginx
+      shell: grep -q 'root.*staging/public' /etc/nginx/sites-available/default 2>/dev/null && echo "CONFIGURED" || echo "MISSING"
+      register: staging_nginx_check
+      changed_when: false
+
+    - name: Check if production site root is configured in nginx
+      shell: grep -q 'root.*production/public' /etc/nginx/sites-available/default 2>/dev/null && echo "CONFIGURED" || echo "MISSING"
+      register: production_nginx_check
+      changed_when: false
+
+    - name: Display nginx config check results
+      debug:
+        msg:
+          - "Staging nginx config (root -> staging/public): {{ staging_nginx_check.stdout }}"
+          - "Production nginx config (root -> production/public): {{ production_nginx_check.stdout }}"
+
+    # ======================== CREATE DIRECTORIES ========================
+    - name: Ensure staging directory exists
+      file:
+        path: "{{ staging_dir }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0755'
+
+    - name: Ensure production directory exists
+      file:
+        path: "{{ production_dir }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0755'
+
+    # ======================== CLONE REPOS ========================
+    - name: Clone or pull latest code for staging
+      git:
+        repo: "{{ repo_url }}"
+        dest: "{{ staging_dir }}"
+        version: main
+        force: yes
+
+    - name: Clone or pull latest code for production
+      git:
+        repo: "{{ repo_url }}"
+        dest: "{{ production_dir }}"
+        version: main
+        force: yes
+
+    # ======================== NGINX CONFIGURATION ========================
+    - name: Configure nginx with both staging and production sites
+      copy:
+        dest: /etc/nginx/sites-available/default
+        content: |
+          # Production site - i4gic2024.com
+          server {
+              listen 80;
+              listen [::]:80;
+
+              server_name i4gic2024.com;
+
+              root {{ production_dir }}/public;
+              index index.php;
+
+              location / {
+                  try_files $uri $uri/ =404;
+              }
+
+              location ~ \.php$ {
+                  include snippets/fastcgi-php.conf;
+                  fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+              }
+
+              location ~ /\.ht {
+                  deny all;
+              }
+          }
+
+          # Staging site - i4gic2024.staging
+          server {
+              listen 80;
+              listen [::]:80;
+
+              server_name i4gic2024.staging;
+
+              root {{ staging_dir }}/public;
+              index index.php;
+
+              location / {
+                  try_files $uri $uri/ =404;
+              }
+
+              location ~ \.php$ {
+                  include snippets/fastcgi-php.conf;
+                  fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+              }
+
+              location ~ /\.ht {
+                  deny all;
+              }
+          }
+        mode: '0644'
+      notify: restart nginx
+
+    # ======================== STAGING WEBSITE SETUP ========================
+    - name: Copy .env.example to .env for staging
+      copy:
+        src: "{{ staging_dir }}/.env.example"
+        dest: "{{ staging_dir }}/.env"
+        remote_src: yes
+        owner: www-data
+        group: www-data
+        mode: '0644'
+
+    - name: Configure staging .env with DB settings
+      lineinfile:
+        path: "{{ staging_dir }}/.env"
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+      loop:
+        - { regexp: '^DB_HOST=', line: 'DB_HOST=localhost' }
+        - { regexp: '^DB_DATABASE=', line: 'DB_DATABASE=staging_db' }
+
+    - name: Run composer install for staging
+      composer:
+        command: install
+        working_dir: "{{ staging_dir }}"
+        no_dev: yes
+        optimize_autoloader: yes
+      register: staging_composer
+      become_user: www-data
+      become: yes
+
+    - name: Run npm install for staging
+      command: npm install
+      args:
+        chdir: "{{ staging_dir }}"
+      register: staging_npm_install
+      become_user: www-data
+      become: yes
+
+    - name: Run npm run build for staging
+      command: npm run build
+      args:
+        chdir: "{{ staging_dir }}"
+      register: staging_npm_build
+      become_user: www-data
+      become: yes
+
+    - name: Generate application key for staging
+      command: php artisan key:generate
+      args:
+        chdir: "{{ staging_dir }}"
+      become_user: www-data
+      become: yes
+
+    # ======================== PRODUCTION WEBSITE SETUP ========================
+    - name: Copy .env.example to .env for production
+      copy:
+        src: "{{ production_dir }}/.env.example"
+        dest: "{{ production_dir }}/.env"
+        remote_src: yes
+        owner: www-data
+        group: www-data
+        mode: '0644'
+
+    - name: Configure production .env with DB settings
+      lineinfile:
+        path: "{{ production_dir }}/.env"
+        regexp: "{{ item.regexp }}"
+        line: "{{ item.line }}"
+      loop:
+        - { regexp: '^DB_HOST=', line: 'DB_HOST=localhost' }
+        - { regexp: '^DB_DATABASE=', line: 'DB_DATABASE=prod_db' }
+
+    - name: Run composer install for production
+      composer:
+        command: install
+        working_dir: "{{ production_dir }}"
+        no_dev: yes
+        optimize_autoloader: yes
+      register: production_composer
+      become_user: www-data
+      become: yes
+
+    - name: Run npm install for production
+      command: npm install
+      args:
+        chdir: "{{ production_dir }}"
+      register: production_npm_install
+      become_user: www-data
+      become: yes
+
+    - name: Run npm run build for production
+      command: npm run build
+      args:
+        chdir: "{{ production_dir }}"
+      register: production_npm_build
+      become_user: www-data
+      become: yes
+
+    - name: Generate application key for production
+      command: php artisan key:generate
+      args:
+        chdir: "{{ production_dir }}"
+      become_user: www-data
+      become: yes
+
+    # ======================== PERMISSIONS ========================
+    - name: Set permissions for storage and bootstrap/cache
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: '0775'
+        recurse: yes
+      loop:
+        - "{{ staging_dir }}/storage"
+        - "{{ staging_dir }}/bootstrap/cache"
+        - "{{ production_dir }}/storage"
+        - "{{ production_dir }}/bootstrap/cache"
+
+    # ======================== EMAIL RESULTS ========================
+    - name: Compose email body with deployment results
+      set_fact:
+        email_subject: "Laravel Deployment Results - {{ ansible_date_time.date }}"
+        email_body: |
+          Deployment completed on {{ ansible_hostname }} at {{ ansible_date_time.time }}
+
+          === STAGING ({{ staging_dir }}) ===
+          Composer install: {{ 'SUCCESS' if staging_composer is success else 'FAILED' }}
+          NPM install: {{ 'SUCCESS' if staging_npm_install is success else 'FAILED' }}
+          NPM build: {{ 'SUCCESS' if staging_npm_build is success else 'FAILED' }}
+
+          === PRODUCTION ({{ production_dir }}) ===
+          Composer install: {{ 'SUCCESS' if production_composer is success else 'FAILED' }}
+          NPM install: {{ 'SUCCESS' if production_npm_install is success else 'FAILED' }}
+          NPM build: {{ 'SUCCESS' if production_npm_build is success else 'FAILED' }}
+
+          === Nginx Config Status ===
+          Staging root configured: {{ staging_nginx_check.stdout }}
+          Production root configured: {{ production_nginx_check.stdout }}
+
+    - name: Send email with deployment results
+      shell: |
+        echo "{{ email_body }}" | mail -s "{{ email_subject }}" {{ admin_email }}
+      ignore_errors: yes
+
+  handlers:
+    - name: restart nginx
+      service:
+        name: nginx
+        state: restarted
+
+    - name: restart php8.3-fpm
+      service:
+        name: php8.3-fpm
+        state: restarted
