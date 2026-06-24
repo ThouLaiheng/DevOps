@@ -1,0 +1,18 @@
+# Sonatype Nexus 3 — data persists in ./nexus-data on the host
+services:
+  nexus:
+    # Composer proxy repositories are only available in Nexus Repository Pro.
+    image: sonatype/nexus3:3.75.0
+    container_name: nexus3
+    restart: unless-stopped
+    ports:
+      # Host 8085 avoids clashes (e.g. another pod/service on 8081). Inside container Nexus still uses 8081.
+      - "8085:8081"
+    volumes:
+      # Host path -> container: official image expects /nexus-data
+      - ./nexus-data:/nexus-data
+    environment:
+      INSTALL4J_ADD_VM_PARAMS: >-
+        -Xms512m
+        -Xmx1g
+        -XX:MaxDirectMemorySize=512m

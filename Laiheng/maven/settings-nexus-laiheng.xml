@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Partner / coursework — mirror Maven Central through Nexus proxy (name: maven-proxy-laiheng).
+  Copy to ~/.m2/settings-nexus.xml and use: mvn -s ~/.m2/settings-nexus.xml package
+  Replace BASE_URL with partner's public Nexus root, e.g. https://xxxx.ngrok-free.app or http://192.168.x.x:8085
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <mirrors>
+    <mirror>
+      <id>nexus-maven-proxy-laiheng</id>
+      <name>Nexus Maven proxy</name>
+      <url>http://127.0.0.1:8085/repository/maven-proxy-laiheng/</url>
+      <mirrorOf>*</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>
