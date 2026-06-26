@@ -1,0 +1,38 @@
+services:
+  jenkins:
+    build:
+      context: ./jenkins-controller
+    image: i4a/jenkins-controller-jdk25:latest
+    container_name: jenkins-lts
+    ports:
+      - "8080:8080"
+      - "50000:50000"
+    volumes:
+      - ./jenkins_home:/var/jenkins_home
+    user: root
+    privileged: true
+    networks:
+      - devops-network
+
+  spring-agent:
+    build:
+      context: ./spring-agent
+    image: i4a/spring-agent-postgresql:latest
+    container_name: jenkins-spring-agent-i4a
+    ports:
+      - "2222:22"
+      - "5433:5432"
+    networks:
+      - devops-network
+
+  laravel-agent:
+    build:
+      context: ./laravel-agent
+    container_name: jenkins-laravel-agent
+    networks:
+      - devops-network
+
+networks:
+  devops-network:
+    name: devops-tp01_default
+    driver: bridge
